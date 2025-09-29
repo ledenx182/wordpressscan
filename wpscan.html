@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simple WordPress Vulnerability Scanner</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            text-align: center;
+            padding: 20px;
+        }
+        input[type="text"] {
+            width: 300px;
+            padding: 10px;
+            margin: 10px;
+        }
+        button {
+            padding: 10px 20px;
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            cursor: pointer;
+            margin: 5px;
+        }
+        button:hover {
+            background-color: #45a049;
+        }
+        button#scanButton.stop {
+            background-color: #f44336;
+        }
+        #results {
+            margin-top: 20px;
+            text-align: left;
+            max-width: 600px;
+            margin-left: auto;
+            margin-right: auto;
+        }
+        .vulnerable {
+            color: red;
+            font-weight: bold;
+        }
+        .not-found {
+            color: green;
+        }
+        .loading {
+            color: blue;
+        }
+        .fix-suggestion {
+            color: orange;
+            font-style: italic;
+        }
+        .error {
+            color: purple;
+        }
+        #counter {
+            display: flex;
+            justify-content: space-between;
+            max-width: 600px;
+            margin: 10px auto;
+            font-size: 18px;
+            font-weight: bold;
+        }
+        #vulnCounter {
+            color: red;
+        }
+        #notFoundCounter {
+            color: green;
+        }
+        #progressContainer {
+            max-width: 600px;
+            margin: 10px auto;
+        }
+        #progressBar {
+            width: 0%;
+            height: 20px;
+            background-color: #28a745;
+            transition: width 0.3s ease-in-out;
+            border-radius: 5px;
+        }
+        #progressContainer div {
+            background-color: #e0e0e0;
+            border-radius: 5px;
+            overflow: hidden;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        #progressText {
+            margin-top: 5px;
+            font-size: 14px;
+            color: #333;
+        }
+    </style>
+</head>
+<body>
+    <h1>Simple WordPress Vulnerability Scanner</h1>
+    <input type="text" id="siteUrl" placeholder="Enter website URL (e.g., https://jemberkab.go.id)">
+    <br>
+    <label><input type="checkbox" id="fullScan"> Use full 30K dorks from GitHub (warning: slow!)</label>
+    <br>
+    <label><input type="checkbox" id="showProgress"> Show scan progress details</label>
+    <br>
+    <button id="scanButton" onclick="toggleScan()">Scan Now</button>
+    <button onclick="exportResults()">Export to TXT</button>
+    <div id="counter">
+        <span id="vulnCounter">Vulnerable: 0</span>
+        <span id="notFoundCounter">Not Found: 0</span>
+    </div>
+    <div id="progressContainer">
+        <div><div id="progressBar"></div></div>
+        <div id="progressText">0% Complete</div>
+    </div>
+    <div id="results">Results will appear here...</div>
+
+    <script>
+        const githubUrl = 'https://raw.githubusercontent.com/Ishanoshada/GDorks/main/WordPress/wp(30K).txt';
+        let isScanning = false;
+        let scanResults = [];
+        let vulnCount = 0;
+        let notFoundCount = 0;
+        let totalDorks = 0;
+        let abortController = null;
+
+        async function loadDorks() {
+            const resultsDiv = document.getElementById('results');
+            resultsDiv.innerHTML += '<span class="loading">Loading dorks from GitHub...</span><br>';
+            try {
+                const response = await fetch(githubUrl, { cache: 'no-cache' });
+                if (!response.ok) throw new Error(`Failed to load dorks: Status ${response.status}`);
+                const text = await response.text();
+                const dorks = text.split('\n')
+                    .filter(line => line.trim() && !line.startsWith('#'))
+                    .map(line => line.replace(/^(allinurl:|inurl:|allinurl\s*:|inurl\s*:)/i, '').trim())
+                    .slice(0, document.getElementById('fullScan').checked ? undefined : 50);
+                resultsDiv.innerHTML += `<span class="loading">Loaded ${dorks.length} dorks.</span><br>`;
+                totalDorks = dorks.length;
+                return dorks;
+            } catch (error) {
+                resultsDiv.innerHTML += `<span class="error">Error loading dorks: ${error.message}. Try hosting on GitHub Pages or Netlify to avoid Blogger restrictions.</span><br>`;
+                return [
+                    "/wp-content/plugins/contact-form-7/",
+                    "/wp-content/plugins/wp-easy-gallery/",
+                    "/wp-config.php",
+                    "/wp-content/themes/blogified/timthumb.php",
+                    "/wp-content/themes/max-3.0.0/tools/timthumb.php",
+                    "/wp-content/themes/skeptical/timthumb.php",
+                    "/wp-content/plugins/zingiri-web-shop/fws/addons/timthumb/timthumb.php",
+                    "/modules/fileManager/xupload.php"
+                ];
+            }
+        }
+
+        async function startScan() {
+            const url = document.getElementById('siteUrl').value.trim();
+            const resultsDiv = document.getElementById('results');
+            const showProgress = document.getElementById('showProgress').checked;
+            scanResults = [];
+            vulnCount = 0;
+            notFoundCount = 0;
+            totalDorks = 0;
+            document.getElementById('vulnCounter').textContent = 'Vulnerable: 0';
+            document.getElementById('notFoundCounter').textContent = 'Not Found: 0';
+            document.getElementById('progressBar').style.width = '0%';
+            document.getElementById('progressText').textContent = '0% Complete';
+            resultsDiv.innerHTML = '';
+
+            if (!url) {
+                resultsDiv.innerHTML = "Please enter a valid URL.";
+                return;
+            }
+
+            const baseUrl = url.match(/^https?:\/\//) ? url.replace(/\/+$/, '') + '/' : 'https://' + url.replace(/\/+$/, '') + '/';
+            let dorks;
+            try {
+                dorks = await loadDorks();
+            } catch (error) {
+                resultsDiv.innerHTML += `<span class="error">Failed to load dorks: ${error.message}. Try hosting on GitHub Pages or Netlify to avoid Blogger restrictions.</span><br>`;
+                return;
+            }
+
+            resultsDiv.innerHTML += `Scanning ${url} with ${dorks.length} dorks...<br>`;
+            scanResults.push(`Scan Results for ${url} - ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' })}`);
+            scanResults.push(`Total Dorks Checked: ${dorks.length}`);
+            abortController = new AbortController();
+            const signal = abortController.signal;
+
+            for (let i = 0; i < dorks.length; i++) {
+                if (!isScanning) {
+                    resultsDiv.innerHTML += '<span class="loading">Scan stopped.</span><br>';
+                    break;
+                }
+
+                const dork = dorks[i];
+                const testUrl = baseUrl + dork.replace(/^\//, '');
+                if (showProgress) {
+                    resultsDiv.innerHTML += `<span class="loading">Checking ${i+1}/${dorks.length}: ${testUrl}...</span><br>`;
+                }
+
+                const progress = ((i + 1) / dorks.length) * 100;
+                try {
+                    document.getElementById('progressBar').style.width = `${progress}%`;
+                    document.getElementById('progressText').textContent = `${Math.round(progress)}% Complete`;
+                } catch (error) {
+                    resultsDiv.innerHTML += `<span class="error">Error updating progress bar: ${error.message}. Try hosting on GitHub Pages or Netlify.</span><br>`;
+                }
+
+                try {
+                    const response = await fetch(testUrl, { method: 'HEAD', mode: 'cors', signal });
+                    if (response.ok) {
+                        vulnCount++;
+                        document.getElementById('vulnCounter').textContent = `Vulnerable: ${vulnCount}`;
+                        const linkHtml = `<span class="vulnerable">Vulnerable: <a href="${testUrl}" target="_blank">${testUrl}</a></span><br>`;
+                        resultsDiv.innerHTML += linkHtml;
+                        scanResults.push(`Vulnerable: ${testUrl}`);
+                        if (dork.includes('plugins')) {
+                            resultsDiv.innerHTML += `<span class="fix-suggestion">Fix: Update plugin to the latest version or remove if unused. Check WPScan for known vulnerabilities.</span><br>`;
+                            scanResults.push(`Fix: Update plugin to the latest version or remove if unused. Check WPScan for known vulnerabilities.`);
+                        } else if (dork.includes('wp-config.php')) {
+                            resultsDiv.innerHTML += `<span class="fix-suggestion">Fix: Set file permissions to 600 and block public access via .htaccess.</span><br>`;
+                            scanResults.push(`Fix: Set file permissions to 600 and block public access via .htaccess.`);
+                        } else if (dork.includes('themes')) {
+                            resultsDiv.innerHTML += `<span class="fix-suggestion">Fix: Update theme to the latest version or remove if unused. Check WPScan for known vulnerabilities.</span><br>`;
+                            scanResults.push(`Fix: Update theme to the latest version or remove if unused. Check WPScan for known vulnerabilities.`);
+                        } else if (dork.includes('modules')) {
+                            resultsDiv.innerHTML += `<span class="fix-suggestion">Fix: Remove or secure file upload scripts like xupload.php to prevent unauthorized access.</span><br>`;
+                            scanResults.push(`Fix: Remove or secure file upload scripts like xupload.php to prevent unauthorized access.`);
+                        }
+                    } else {
+                        notFoundCount++;
+                        document.getElementById('notFoundCounter').textContent = `Not Found: ${notFoundCount}`;
+                    }
+                } catch (error) {
+                    if (error.name === 'AbortError') {
+                        resultsDiv.innerHTML += `<span class="loading">Scan stopped.</span><br>`;
+                        break;
+                    }
+                    notFoundCount++;
+                    document.getElementById('notFoundCounter').textContent = `Not Found: ${notFoundCount}`;
+                    if (showProgress) {
+                        resultsDiv.innerHTML += `<span class="error">Error checking ${testUrl}: ${error.message}. This may be due to CORS or browser security (OpaqueResponseBlocking). Try hosting on GitHub Pages or Netlify.</span><br>`;
+                    }
+                }
+                resultsDiv.scrollTop = resultsDiv.scrollHeight;
+            }
+
+            if (isScanning) {
+                resultsDiv.innerHTML += "<br>Scan completed!";
+                scanResults.push(`Summary: ${vulnCount} Vulnerable, ${notFoundCount} Not Found`);
+            }
+            isScanning = false;
+            document.getElementById('scanButton').textContent = 'Scan Now';
+            document.getElementById('scanButton').classList.remove('stop');
+            abortController = null;
+        }
+
+        async function toggleScan() {
+            const scanButton = document.getElementById('scanButton');
+            if (isScanning) {
+                isScanning = false;
+                if (abortController) abortController.abort();
+                scanButton.textContent = 'Scan Now';
+                scanButton.classList.remove('stop');
+            } else {
+                isScanning = true;
+                scanButton.textContent = 'Stop Scan';
+                scanButton.classList.add('stop');
+                await startScan();
+            }
+        }
+
+        function exportResults() {
+            if (scanResults.length === 0) {
+                alert("No scan results to export. Please run a scan first.");
+                return;
+            }
+
+            const vulnResults = scanResults.filter(line => line.startsWith('Vulnerable') || line.startsWith('Fix') || line.startsWith('Summary') || line.startsWith('Scan Results') || line.startsWith('Total Dorks'));
+            if (vulnResults.length === 0) {
+                alert("No vulnerabilities found to export.");
+                return;
+            }
+
+            const text = vulnResults.join('\n');
+            const blob = new Blob([text], { type: 'text/plain' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'vulnerabilities.txt';
+            a.click();
+            URL.revokeObjectURL(url);
+        }
+    </script>
+</body>
+</html>
